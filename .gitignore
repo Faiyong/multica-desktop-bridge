@@ -12,6 +12,7 @@ venv/
 
 # Runtime state, logs & secrets (NEVER commit these)
 runtime.json
+bridge_config.json
 task_env.ps1
 *.log
 events/

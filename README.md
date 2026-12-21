@@ -30,6 +30,7 @@
 - **完整流式协议兼容**：实现 Multica `antigravity` 协议家族（`--version`、`models`、`login --status`、`--print`、`--output-format stream-json|json|text`、`--input-format stream-json`、`--conversation`、`--print-timeout`），实时推送工具调用、回复增量与 token 用量。
 - **可移植设计**：不硬编码个人用户名或 Python 绝对路径，支持环境变量、`sidecar.json`、`PATH` 自动定位 Python（自动跳过 `Microsoft\WindowsApps` 商店占位符）。
 - **子代理与模型回退支持**：自动等待子代理唤醒回复；请求模型不可用时自动回退到桌面端默认模型。
+- **支持切换项目目录**：通过 `CreateConversation(projectId=...)` 与 `bridge_config.json`，支持查看本地所有 Antigravity 项目、一键切换默认项目、按 Multica 工作空间绑定不同项目目录，以及单次运行通过 `--project` / `--cwd` / `--cwd-mode` 指定目标目录。
 
 ---
 
@@ -171,6 +172,50 @@ multica daemon autostart enable
 在 Multica 网页端查看 Runtimes，确认出现 `online` 状态的 `Antigravity Desktop`，即可创建智能体（Agent）并选择该 Runtime。
 
 > **重要提示**：在 Multica 中将 Issue 从「待办」移到「进行中」**本身不会自动触发智能体执行**，必须把该 Issue 的**经办人（Assignee）**指派给对应智能体（或在评论中触发）。
+
+---
+
+## 切换项目目录（Project Switching）
+
+默认情况下，新创建的会话会落在 Sidecar 自身绑定的项目里。现在你可以通过 `agy-desktop-shim.exe`（或 Sidecar HTTP API）随时切换到任意项目目录：
+
+### 1. 查看本地已注册的 Antigravity 项目
+```powershell
+& "$env:USERPROFILE\.gemini\config\sidecars\multica-bridge\agy-desktop-shim.exe" projects
+& "$env:USERPROFILE\.gemini\config\sidecars\multica-bridge\agy-desktop-shim.exe" current-project
+```
+
+### 2. 切换默认项目目录（持久化到 `data/bridge_config.json`）
+支持传 **项目名称 / 项目 UUID / 本地目录路径**：
+```powershell
+# 按项目名切换（推荐）
+& "$env:USERPROFILE\.gemini\config\sidecars\multica-bridge\agy-desktop-shim.exe" use-project my-service
+
+# 按本地目录切换，并让默认工作目录也切换到该项目目录（cwd_mode=project）
+& "$env:USERPROFILE\.gemini\config\sidecars\multica-bridge\agy-desktop-shim.exe" use-project "D:\Code\my-service" --cwd-mode project
+
+# 按 Multica Workspace 绑定不同的项目目录（多空间并行工作）
+& "$env:USERPROFILE\.gemini\config\sidecars\multica-bridge\agy-desktop-shim.exe" use-project my-frontend --workspace <MULTICA_WORKSPACE_ID>
+
+# 清除默认覆盖，恢复使用 Sidecar 自身绑定的项目
+& "$env:USERPROFILE\.gemini\config\sidecars\multica-bridge\agy-desktop-shim.exe" use-project --clear
+```
+
+### 3. 单次运行指定项目与工作目录
+```powershell
+& "$env:USERPROFILE\.gemini\config\sidecars\multica-bridge\agy-desktop-shim.exe" `
+  --project "D:\Code\my-service" --cwd-mode project -p "运行测试并汇总结果"
+```
+也支持通过环境变量 `MULTICA_BRIDGE_PROJECT` 与 `MULTICA_BRIDGE_CWD_MODE`（`daemon` | `project`）覆盖。
+
+### 解析优先级（从高到低）
+1. 请求显式传入的 `--project` / `project` / `MULTICA_BRIDGE_PROJECT`
+2. 请求 `cwd` 命中某个已注册非 Sidecar Antigravity 项目目录（最长路径前缀匹配）
+3. `bridge_config.json` 中的 `workspace_mappings[MULTICA_WORKSPACE_ID]`
+4. `bridge_config.json` 中的 `default_project_id` / `default_cwd`
+5. Sidecar 自身的 `ANTIGRAVITY_PROJECT_ID`
+
+> **`cwd_mode` 说明**：默认 `daemon`（保留 Multica 守护进程分配的临时 git worktree 作为工作目录，同时把会话归入目标 Antigravity 项目并提示项目目录）；设为 `project` 时直接将工作目录切换为目标项目目录。
 
 ---
 

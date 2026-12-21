@@ -28,9 +28,9 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 UUID_RE = re.compile(
     r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
@@ -50,7 +50,12 @@ DATA_DIR = Path(
     or (APP_DATA_DIR / "sidecar_data" / "multica-bridge" / "data")
 )
 RUNTIME_FILE = DATA_DIR / "runtime.json"
+BRIDGE_CONFIG_FILE = DATA_DIR / "bridge_config.json"
 LOG_FILE = DATA_DIR / "server.log"
+PROJECTS_DIR = Path(
+    os.environ.get("ANTIGRAVITY_CONFIG_DIR")
+    or (Path.home() / ".gemini" / "config")
+) / "projects"
 
 DEFAULT_MODELS = [
     {"id": "default", "label": "Antigravity Desktop Default", "default": True},
@@ -86,6 +91,268 @@ def atomic_write_json(path: Path, data: dict[str, Any]) -> None:
     tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, path)
+
+
+def file_uri_to_path(uri: str) -> str:
+    """Convert a file:// URI (including Windows percent-encoded drive letters) to a local path."""
+    raw = (uri or "").strip()
+    if not raw:
+        return ""
+    if not raw.lower().startswith("file://"):
+        return os.path.normpath(raw)
+    parsed = urlparse(raw)
+    path = unquote(parsed.path or "")
+    if parsed.netloc and parsed.netloc.lower() != "localhost":
+        path = f"//{parsed.netloc}{path}"
+    elif re.match(r"^/[A-Za-z]:", path):
+        path = path[1:]
+    return os.path.normpath(path) if path else ""
+
+
+def _norm_path_key(p: str) -> str:
+    norm = os.path.normpath(os.path.expanduser(p.strip()))
+    return os.path.normcase(norm)
+
+
+def list_desktop_projects(projects_dir: Optional[Path] = None) -> list[dict[str, Any]]:
+    """Discover local Antigravity Desktop projects from ~/.gemini/config/projects/*.json."""
+    target_dir = projects_dir if projects_dir is not None else PROJECTS_DIR
+    if not target_dir.exists():
+        return []
+    projects: list[dict[str, Any]] = []
+    for fp in sorted(target_dir.glob("*.json")):
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        pid = str(data.get("id") or fp.stem).strip()
+        if not pid:
+            continue
+        name = str(data.get("name") or pid).strip()
+        folders: list[str] = []
+        resources = (data.get("projectResources") or {}).get("resources") or []
+        if isinstance(resources, list):
+            for res in resources:
+                if not isinstance(res, dict):
+                    continue
+                uri = res.get("folderUri") or (res.get("gitFolder") or {}).get("folderUri")
+                if uri:
+                    local_path = file_uri_to_path(str(uri))
+                    if local_path and local_path not in folders:
+                        folders.append(local_path)
+        projects.append(
+            {
+                "id": pid,
+                "name": name,
+                "folders": folders,
+                "is_sidecar": bool(data.get("sidecar")),
+            }
+        )
+    projects.sort(key=lambda item: (item["is_sidecar"], item["name"].lower(), item["id"]))
+    return projects
+
+
+def load_bridge_config(config_path: Optional[Path] = None) -> dict[str, Any]:
+    path = config_path if config_path is not None else BRIDGE_CONFIG_FILE
+    base: dict[str, Any] = {
+        "default_project_id": "",
+        "default_cwd": "",
+        "cwd_mode": "daemon",
+        "workspace_mappings": {},
+    }
+    if not path.exists():
+        return base
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            return base
+        base["default_project_id"] = str(loaded.get("default_project_id") or "").strip()
+        base["default_cwd"] = str(loaded.get("default_cwd") or "").strip()
+        mode = str(loaded.get("cwd_mode") or "daemon").strip().lower()
+        base["cwd_mode"] = mode if mode in ("daemon", "project") else "daemon"
+        raw_map = loaded.get("workspace_mappings")
+        if isinstance(raw_map, dict):
+            clean_map: dict[str, dict[str, str]] = {}
+            for ws_id, val in raw_map.items():
+                ws_key = str(ws_id).strip()
+                if not ws_key:
+                    continue
+                if isinstance(val, str):
+                    clean_map[ws_key] = {"project_id": val.strip(), "cwd": ""}
+                elif isinstance(val, dict):
+                    clean_map[ws_key] = {
+                        "project_id": str(val.get("project_id") or "").strip(),
+                        "cwd": str(val.get("cwd") or "").strip(),
+                    }
+            base["workspace_mappings"] = clean_map
+    except Exception:
+        pass
+    return base
+
+
+def save_bridge_config(cfg: dict[str, Any], config_path: Optional[Path] = None) -> None:
+    path = config_path if config_path is not None else BRIDGE_CONFIG_FILE
+    atomic_write_json(path, cfg)
+
+
+def match_project(selector: str, projects: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """Match a project by ID, case-insensitive name, or folder path."""
+    sel = (selector or "").strip()
+    if not sel:
+        return None
+    sel_low = sel.lower()
+    # 1. Exact ID match
+    for p in projects:
+        if p["id"].lower() == sel_low:
+            return p
+    # 2. Exact name match (case-insensitive)
+    for p in projects:
+        if p["name"].lower() == sel_low:
+            return p
+    # 3. Folder path match (exact or subpath)
+    if any(ch in sel for ch in ("\\", "/", ":")):
+        matched = find_project_for_cwd(sel, projects)
+        if matched:
+            return matched
+    return None
+
+
+def find_project_for_cwd(cwd: str, projects: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """Return the non-sidecar project whose folder is the longest prefix of cwd."""
+    if not cwd or not cwd.strip():
+        return None
+    cwd_key = _norm_path_key(cwd)
+    best: Optional[tuple[int, dict[str, Any]]] = None
+    for p in projects:
+        if p.get("is_sidecar"):
+            continue
+        for folder in p.get("folders") or []:
+            fk = _norm_path_key(folder)
+            if not fk:
+                continue
+            try:
+                if os.path.commonpath([cwd_key, fk]) == fk:
+                    score = len(fk)
+                    if best is None or score > best[0]:
+                        best = (score, p)
+            except ValueError:
+                # Different Windows drives
+                continue
+    return best[1] if best else None
+
+
+def resolve_project_and_cwd(
+    req_project: str,
+    req_cwd: str,
+    req_cwd_mode: str,
+    multica_ctx: dict[str, str],
+    *,
+    projects: Optional[list[dict[str, Any]]] = None,
+    cfg: Optional[dict[str, Any]] = None,
+    env_project_id: Optional[str] = None,
+) -> tuple[str, str, str, str]:
+    """Resolve (project_id, project_name, effective_cwd, project_dir) for a run.
+
+    Priority:
+      1. Explicit req_project (ID, name, or directory path)
+      2. req_cwd matching a registered non-sidecar Antigravity project folder
+      3. workspace_mappings[MULTICA_WORKSPACE_ID] in bridge_config.json
+      4. default_project_id / default_cwd in bridge_config.json
+      5. ANTIGRAVITY_PROJECT_ID (Sidecar's own bound project)
+    """
+    all_projects = projects if projects is not None else list_desktop_projects()
+    bcfg = cfg if cfg is not None else load_bridge_config()
+    fallback_pid = (
+        env_project_id
+        if env_project_id is not None
+        else os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
+    )
+
+    cwd_mode = (req_cwd_mode or bcfg.get("cwd_mode") or "daemon").strip().lower()
+    if cwd_mode not in ("daemon", "project"):
+        cwd_mode = "daemon"
+
+    resolved_pid = ""
+    resolved_name = ""
+    project_dir = ""
+    explicit_dir_override = ""
+
+    def _apply_project(p: dict[str, Any]) -> None:
+        nonlocal resolved_pid, resolved_name, project_dir
+        resolved_pid = p["id"]
+        resolved_name = p["name"]
+        if p.get("folders"):
+            project_dir = p["folders"][0]
+
+    # 1. Explicit request selector
+    if req_project and req_project.strip():
+        sel = req_project.strip()
+        p = match_project(sel, all_projects)
+        if p:
+            _apply_project(p)
+            if any(ch in sel for ch in ("\\", "/", ":")) and os.path.isdir(sel):
+                project_dir = os.path.normpath(sel)
+        elif any(ch in sel for ch in ("\\", "/", ":")):
+            explicit_dir_override = os.path.normpath(sel)
+            project_dir = explicit_dir_override
+
+    # 2. req_cwd matching a registered project folder
+    if not resolved_pid and not explicit_dir_override and req_cwd:
+        p = find_project_for_cwd(req_cwd, all_projects)
+        if p:
+            _apply_project(p)
+            project_dir = os.path.normpath(req_cwd)
+
+    # 3. Multica workspace mapping
+    ws_id = (multica_ctx.get("MULTICA_WORKSPACE_ID") or "").strip()
+    if not resolved_pid and ws_id:
+        mapping = (bcfg.get("workspace_mappings") or {}).get(ws_id)
+        if isinstance(mapping, dict):
+            mpid = mapping.get("project_id", "")
+            mcwd = mapping.get("cwd", "")
+            if mpid:
+                p = match_project(mpid, all_projects)
+                if p:
+                    _apply_project(p)
+                else:
+                    resolved_pid = mpid
+            if mcwd:
+                project_dir = os.path.normpath(mcwd)
+                explicit_dir_override = project_dir
+
+    # 4. Configured default project / default_cwd
+    if not resolved_pid:
+        dpid = str(bcfg.get("default_project_id") or "").strip()
+        if dpid:
+            p = match_project(dpid, all_projects)
+            if p:
+                _apply_project(p)
+            else:
+                resolved_pid = dpid
+    dcwd = str(bcfg.get("default_cwd") or "").strip()
+    if dcwd and not explicit_dir_override and not project_dir:
+        project_dir = os.path.normpath(dcwd)
+
+    # 5. Sidecar fallback project
+    if not resolved_pid and fallback_pid:
+        p = match_project(fallback_pid, all_projects)
+        if p:
+            _apply_project(p)
+        else:
+            resolved_pid = fallback_pid
+
+    if explicit_dir_override and cwd_mode == "project":
+        effective_cwd = explicit_dir_override
+    elif cwd_mode == "project" and project_dir:
+        effective_cwd = project_dir
+    elif req_cwd and req_cwd.strip():
+        effective_cwd = os.path.normpath(req_cwd.strip())
+    elif project_dir:
+        effective_cwd = project_dir
+    else:
+        effective_cwd = ""
+
+    return resolved_pid, resolved_name, effective_cwd, project_dir
 
 
 def _ls_base_url() -> str:
@@ -190,15 +457,27 @@ def build_prompt_with_cwd(
     cwd: str,
     is_new: bool,
     multica_ctx: Optional[dict[str, str]] = None,
+    project_name: str = "",
+    project_dir: str = "",
 ) -> str:
     cwd = (cwd or "").strip()
+    project_name = (project_name or "").strip()
+    project_dir = (project_dir or "").strip()
     ctx = multica_ctx or {}
     ws_id = (ctx.get("MULTICA_WORKSPACE_ID") or "").strip()
     task_env_ps1 = (ctx.get("TASK_ENV_PS1") or "").strip()
 
+    show_project_dir = bool(
+        project_dir and (not cwd or _norm_path_key(project_dir) != _norm_path_key(cwd))
+    )
+
     header_lines: list[str] = []
     if is_new:
         header_lines.append("[Multica Workspace Context]")
+        if project_name:
+            header_lines.append(f"Antigravity Project: {project_name}")
+        if show_project_dir:
+            header_lines.append(f"Project Directory: {project_dir}")
         if cwd and cwd not in prompt:
             header_lines.append(f"Working Directory: {cwd}")
         if ws_id:
@@ -219,6 +498,8 @@ def build_prompt_with_cwd(
         if tips:
             header_lines.append("请" + "；".join(tips) + "。")
     else:
+        if show_project_dir:
+            header_lines.append(f"[Project Directory: {project_dir}]")
         if cwd and cwd not in prompt:
             header_lines.append(f"[Working Directory: {cwd}]")
         if task_env_ps1:
@@ -233,12 +514,73 @@ def build_prompt_with_cwd(
     return "\n".join(header_lines) + "\n\n" + prompt
 
 
+def create_conversation_via_service(
+    prompt: str,
+    model: Optional[str] = None,
+    title: Optional[str] = None,
+    project_id: str = "",
+) -> str:
+    """Create a conversation via ConversationService/CreateConversation (supports explicit projectId)."""
+    body: dict[str, Any] = {
+        "tags": ["multica"],
+        "prompt": [{"text": prompt}],
+    }
+    if project_id:
+        body["projectId"] = project_id
+    if title:
+        body["title"] = title
+
+    norm_model = normalize_model(model)
+    if norm_model:
+        body["model"] = norm_model
+
+    try:
+        res = call_conversation_service("CreateConversation", body, timeout=45.0)
+    except RuntimeError as e:
+        if norm_model and is_model_unavailable_error(str(e)):
+            log(f"Model '{norm_model}' rejected by CreateConversation, retrying without explicit model")
+            body.pop("model", None)
+            res = call_conversation_service("CreateConversation", body, timeout=45.0)
+        else:
+            raise
+
+    conv = res.get("conversation") or {}
+    conv_id = str(conv.get("id") or res.get("id") or "").strip().lower()
+    if not conv_id:
+        raise RuntimeError(f"CreateConversation succeeded without returning conversation id: {res}")
+    return conv_id
+
+
 def run_agentapi_new_conversation(
     prompt: str,
     model: Optional[str] = None,
     title: Optional[str] = None,
+    project_id: str = "",
 ) -> tuple[str, str]:
     """Create a new Desktop conversation and send the initial prompt."""
+    # Prefer ConversationService/CreateConversation when targeting a specific projectId
+    if project_id:
+        try:
+            conv_id = create_conversation_via_service(
+                prompt=prompt,
+                model=model,
+                title=title,
+                project_id=project_id,
+            )
+            try:
+                call_conversation_service(
+                    "UpdateConversation",
+                    {"conversationId": conv_id, "annotations": {"tags": ["multica"]}},
+                )
+            except Exception:
+                pass
+            return conv_id, f"created via CreateConversation (projectId={project_id})"
+        except Exception as e:
+            log(
+                f"CreateConversation(projectId={project_id}) failed ({e}); "
+                "falling back to agentapi new-conversation"
+            )
+
     prompt_uuids = {u.lower() for u in UUID_RE.findall(prompt or "")}
 
     with _create_lock:
@@ -505,6 +847,41 @@ def make_handler(auth_token: str) -> type[BaseHTTPRequestHandler]:
             if path == "/v1/models":
                 self._send_json({"models": DEFAULT_MODELS})
                 return
+            if path == "/v1/projects":
+                projects = list_desktop_projects()
+                bcfg = load_bridge_config()
+                env_pid = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
+                active_pid = bcfg.get("default_project_id") or env_pid
+                self._send_json(
+                    {
+                        "projects": projects,
+                        "active_project_id": active_pid,
+                        "default_project_id": bcfg.get("default_project_id", ""),
+                        "default_cwd": bcfg.get("default_cwd", ""),
+                        "cwd_mode": bcfg.get("cwd_mode", "daemon"),
+                        "workspace_mappings": bcfg.get("workspace_mappings", {}),
+                        "env_project_id": env_pid,
+                    }
+                )
+                return
+            if path == "/v1/project":
+                projects = list_desktop_projects()
+                bcfg = load_bridge_config()
+                env_pid = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
+                active_pid = bcfg.get("default_project_id") or env_pid
+                active_obj = match_project(active_pid, projects) if active_pid else None
+                self._send_json(
+                    {
+                        "active_project_id": active_pid,
+                        "active_project": active_obj,
+                        "default_project_id": bcfg.get("default_project_id", ""),
+                        "default_cwd": bcfg.get("default_cwd", ""),
+                        "cwd_mode": bcfg.get("cwd_mode", "daemon"),
+                        "workspace_mappings": bcfg.get("workspace_mappings", {}),
+                        "env_project_id": env_pid,
+                    }
+                )
+                return
             if path == "/v1/logs":
                 with _log_lock:
                     logs_copy = list(_recent_logs)
@@ -516,6 +893,97 @@ def make_handler(auth_token: str) -> type[BaseHTTPRequestHandler]:
             if not self._check_auth():
                 return
             path = urlparse(self.path).path
+            if path == "/v1/project":
+                try:
+                    body = self._read_json()
+                except Exception as e:
+                    self._send_json({"error": f"invalid json: {e}"}, status=400)
+                    return
+
+                projects = list_desktop_projects()
+                bcfg = load_bridge_config()
+                ws_id = str(body.get("workspace_id") or "").strip()
+                clear = bool(body.get("clear"))
+                warning = ""
+
+                if "cwd_mode" in body and body["cwd_mode"] is not None:
+                    mode = str(body["cwd_mode"]).strip().lower()
+                    if mode not in ("daemon", "project"):
+                        self._send_json(
+                            {"error": "cwd_mode must be 'daemon' or 'project'"},
+                            status=400,
+                        )
+                        return
+                    bcfg["cwd_mode"] = mode
+
+                if clear:
+                    if ws_id:
+                        bcfg.setdefault("workspace_mappings", {}).pop(ws_id, None)
+                    else:
+                        bcfg["default_project_id"] = ""
+                        bcfg["default_cwd"] = ""
+                else:
+                    sel = str(body.get("project") or body.get("project_id") or "").strip()
+                    raw_cwd = str(body.get("cwd") or "").strip()
+                    matched = match_project(sel, projects) if sel else None
+                    new_pid = ""
+                    new_cwd = os.path.normpath(raw_cwd) if raw_cwd else ""
+
+                    if sel:
+                        if matched:
+                            new_pid = matched["id"]
+                            if not new_cwd and any(ch in sel for ch in ("\\", "/", ":")):
+                                new_cwd = os.path.normpath(sel)
+                            elif not new_cwd and matched.get("folders"):
+                                new_cwd = matched["folders"][0]
+                        elif any(ch in sel for ch in ("\\", "/", ":")):
+                            new_cwd = new_cwd or os.path.normpath(sel)
+                            warning = (
+                                f"Directory '{new_cwd}' is not registered as an Antigravity Desktop project yet; "
+                                "Working Directory will use it while conversations stay in the fallback project."
+                            )
+                        else:
+                            self._send_json(
+                                {"error": f"Project not found: {sel}. Run GET /v1/projects to list available projects."},
+                                status=404,
+                            )
+                            return
+
+                    if ws_id:
+                        if new_pid or new_cwd:
+                            bcfg.setdefault("workspace_mappings", {})[ws_id] = {
+                                "project_id": new_pid,
+                                "cwd": new_cwd,
+                            }
+                    else:
+                        if sel:
+                            bcfg["default_project_id"] = new_pid
+                            bcfg["default_cwd"] = new_cwd
+                        elif "cwd" in body:
+                            bcfg["default_cwd"] = new_cwd
+
+                save_bridge_config(bcfg)
+                env_pid = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
+                active_pid = bcfg.get("default_project_id") or env_pid
+                resp_payload: dict[str, Any] = {
+                    "ok": True,
+                    "active_project_id": active_pid,
+                    "active_project": match_project(active_pid, projects) if active_pid else None,
+                    "default_project_id": bcfg.get("default_project_id", ""),
+                    "default_cwd": bcfg.get("default_cwd", ""),
+                    "cwd_mode": bcfg.get("cwd_mode", "daemon"),
+                    "workspace_mappings": bcfg.get("workspace_mappings", {}),
+                    "env_project_id": env_pid,
+                }
+                if warning:
+                    resp_payload["warning"] = warning
+                log(
+                    f"Updated bridge project config: default_project={bcfg.get('default_project_id') or '-'}, "
+                    f"default_cwd={bcfg.get('default_cwd') or '-'}, cwd_mode={bcfg.get('cwd_mode')}"
+                )
+                self._send_json(resp_payload)
+                return
+
             if path != "/v1/run":
                 self._send_json({"error": "not found"}, status=404)
                 return
@@ -532,7 +1000,9 @@ def make_handler(auth_token: str) -> type[BaseHTTPRequestHandler]:
                 return
 
             req_conv_id = str(body.get("conversation_id") or "").strip()
-            cwd = str(body.get("cwd") or "").strip()
+            raw_cwd = str(body.get("cwd") or "").strip()
+            req_project = str(body.get("project") or body.get("project_id") or "").strip()
+            req_cwd_mode = str(body.get("cwd_mode") or "").strip()
             model = str(body.get("model") or "").strip()
             explicit_title = str(body.get("title") or "").strip()
             timeout_s = float(body.get("timeout_seconds") or 0.0)
@@ -541,6 +1011,13 @@ def make_handler(auth_token: str) -> type[BaseHTTPRequestHandler]:
                 {str(k): str(v) for k, v in raw_mctx.items() if v}
                 if isinstance(raw_mctx, dict)
                 else {}
+            )
+
+            project_id, project_name, cwd, project_dir = resolve_project_and_cwd(
+                req_project=req_project,
+                req_cwd=raw_cwd,
+                req_cwd_mode=req_cwd_mode,
+                multica_ctx=multica_ctx,
             )
 
             self.send_response(200)
@@ -561,25 +1038,42 @@ def make_handler(auth_token: str) -> type[BaseHTTPRequestHandler]:
                         resumed = True
                         start_line = count_transcript_lines(conv_id)
                         full_prompt = build_prompt_with_cwd(
-                            prompt, cwd, is_new=False, multica_ctx=multica_ctx
+                            prompt,
+                            cwd,
+                            is_new=False,
+                            multica_ctx=multica_ctx,
+                            project_name=project_name,
+                            project_dir=project_dir,
                         )
-                        log(f"Resuming conversation {conv_id[:8]} (start_line={start_line}, model={model or 'default'})")
+                        log(
+                            f"Resuming conversation {conv_id[:8]} "
+                            f"(start_line={start_line}, model={model or 'default'}, cwd={cwd or '-'})"
+                        )
                         run_agentapi_send_message(conv_id, full_prompt, model=model or None)
                     else:
                         log(f"Requested conversation {req_conv_id} not found; creating new conversation")
 
                 if not resumed:
                     full_prompt = build_prompt_with_cwd(
-                        prompt, cwd, is_new=True, multica_ctx=multica_ctx
+                        prompt,
+                        cwd,
+                        is_new=True,
+                        multica_ctx=multica_ctx,
+                        project_name=project_name,
+                        project_dir=project_dir,
                     )
                     title = make_conversation_title(
-                        prompt, cwd=cwd, explicit_title=explicit_title or None
+                        prompt, cwd=raw_cwd or cwd, explicit_title=explicit_title or None
                     )
-                    log(f"Creating conversation '{title}' (cwd={cwd or '-'}, model={model or 'default'})")
+                    log(
+                        f"Creating conversation '{title}' "
+                        f"(project={project_name or project_id or 'default'}, cwd={cwd or '-'}, model={model or 'default'})"
+                    )
                     conv_id, _ = run_agentapi_new_conversation(
                         full_prompt,
                         model=model or None,
                         title=title,
+                        project_id=project_id,
                     )
                     start_line = 0
                     log(f"Created conversation {conv_id}")
@@ -597,6 +1091,10 @@ def make_handler(auth_token: str) -> type[BaseHTTPRequestHandler]:
                         "invoke_subagent",
                     ],
                 }
+                if project_id:
+                    init_payload["project_id"] = project_id
+                if project_name:
+                    init_payload["project_name"] = project_name
                 if normalize_model(model):
                     init_payload["model"] = normalize_model(model)
                 self._write_ndjson_event(

@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.0] - 2026-12-21
+
+### Added
+- **Project Directory Switching**:
+  - Added `GET /v1/projects`, `GET /v1/project`, and `POST /v1/project` endpoints on the Sidecar, backed by persistent `data/bridge_config.json`.
+  - Discovers local Antigravity Desktop projects from `~/.gemini/config/projects/*.json` (supporting Windows percent-encoded `file:///` URIs, Unicode paths, and `gitFolder.folderUri`).
+  - Routes conversations into the selected `projectId` via `ConversationService/CreateConversation` (with graceful fallback to `agentapi new-conversation`).
+  - Added `projects`, `current-project`, `use-project` subcommands and `--project`, `--cwd`, `--cwd-mode`, `--workspace` flags to `agy-desktop-shim.py` (plus `MULTICA_BRIDGE_PROJECT` / `MULTICA_BRIDGE_CWD_MODE` env overrides).
+  - Supports per-workspace mappings (`workspace_mappings[MULTICA_WORKSPACE_ID]`) and `cwd_mode` (`daemon` vs `project`).
+  - Added `ProjectInfo`, `RunRequest.project_id`, and `RunRequest.cwd_mode` to `adapters/base.py`.
+  - Added unit tests in `tests/test_projects.py` and integrated them into GitHub Actions CI.
+
 ## [1.0.0] - 2026-12-21
 
 ### Added

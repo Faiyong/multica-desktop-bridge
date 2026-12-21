@@ -111,28 +111,49 @@ def check_health(rt: dict[str, Any], timeout: float = 3.0) -> Optional[dict[str,
     return None
 
 
+def _sidecar_json_request(
+    rt: dict[str, Any],
+    method: str,
+    path: str,
+    body: Optional[dict[str, Any]] = None,
+    timeout: float = 5.0,
+) -> tuple[int, dict[str, Any]]:
+    conn: Optional[http.client.HTTPConnection] = None
+    try:
+        conn = http.client.HTTPConnection(str(rt["host"]), int(rt["port"]), timeout=timeout)
+        headers = {"Authorization": f"Bearer {rt['token']}"}
+        payload: Optional[bytes] = None
+        if body is not None:
+            payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json; charset=utf-8"
+            headers["Content-Length"] = str(len(payload))
+        conn.request(method, path, body=payload, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", errors="replace")
+        try:
+            data = json.loads(raw) if raw.strip() else {}
+        except json.JSONDecodeError:
+            data = {"raw": raw[:400]}
+        return resp.status, data
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def fetch_models() -> list[dict[str, Any]]:
     rt = load_runtime()
     if rt:
-        conn: Optional[http.client.HTTPConnection] = None
         try:
-            conn = http.client.HTTPConnection(str(rt["host"]), int(rt["port"]), timeout=3.0)
-            conn.request("GET", "/v1/models", headers={"Authorization": f"Bearer {rt['token']}"})
-            resp = conn.getresponse()
-            raw = resp.read().decode("utf-8", errors="replace")
-            if resp.status == 200:
-                data = json.loads(raw)
+            status, data = _sidecar_json_request(rt, "GET", "/v1/models", timeout=3.0)
+            if status == 200:
                 models = data.get("models")
                 if isinstance(models, list) and models:
                     return models
         except Exception:
             pass
-        finally:
-            if conn:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
     return FALLBACK_MODELS
 
 
@@ -198,6 +219,8 @@ def run_single_turn(
     timeout_s: float,
     output_format: str,
     suppress_init: bool = False,
+    project: str = "",
+    cwd_mode: str = "",
 ) -> tuple[int, str]:
     """Forward one prompt turn to the Sidecar and stream events to stdout.
 
@@ -216,17 +239,20 @@ def run_single_turn(
     if task_env_file:
         multica_ctx["TASK_ENV_PS1"] = str(task_env_file)
 
-    payload = json.dumps(
-        {
-            "prompt": prompt,
-            "conversation_id": conversation_id,
-            "cwd": cwd,
-            "model": model,
-            "timeout_seconds": timeout_s,
-            "multica_context": multica_ctx,
-        },
-        ensure_ascii=False,
-    ).encode("utf-8")
+    body_dict: dict[str, Any] = {
+        "prompt": prompt,
+        "conversation_id": conversation_id,
+        "cwd": cwd,
+        "model": model,
+        "timeout_seconds": timeout_s,
+        "multica_context": multica_ctx,
+    }
+    if project:
+        body_dict["project"] = project
+    if cwd_mode:
+        body_dict["cwd_mode"] = cwd_mode
+
+    payload = json.dumps(body_dict, ensure_ascii=False).encode("utf-8")
 
     conn = http.client.HTTPConnection(str(rt["host"]), int(rt["port"]), timeout=10.0)
     try:
@@ -315,6 +341,11 @@ def parse_args(argv: list[str]) -> dict[str, Any]:
         "output_format": "text",
         "input_format": "text",
         "conversation_id": "",
+        "project": "",
+        "cwd": "",
+        "cwd_mode": "",
+        "workspace_id": "",
+        "clear": False,
         "model": "",
         "effort": "",
         "print_timeout": 0.0,
@@ -330,6 +361,11 @@ def parse_args(argv: list[str]) -> dict[str, Any]:
         "--conversation": "conversation_id",
         "-r": "conversation_id",
         "--resume": "conversation_id",
+        "--project": "project",
+        "--cwd": "cwd",
+        "--cwd-mode": "cwd_mode",
+        "--workspace": "workspace_id",
+        "--workspace-id": "workspace_id",
         "--model": "model",
         "--effort": "effort",
         "--print-timeout": "print_timeout",
@@ -338,7 +374,6 @@ def parse_args(argv: list[str]) -> dict[str, Any]:
         "--add-dir",
         "--agent",
         "--mode",
-        "--project",
         "--settings",
         "--json-schema",
         "--log-file",
@@ -356,7 +391,17 @@ def parse_args(argv: list[str]) -> dict[str, Any]:
 
     i = 0
     n = len(argv)
-    if n > 0 and argv[0] in ("models", "version", "help", "login", "agent", "agents"):
+    if n > 0 and argv[0] in (
+        "models",
+        "projects",
+        "current-project",
+        "use-project",
+        "version",
+        "help",
+        "login",
+        "agent",
+        "agents",
+    ):
         opts["subcommand"] = argv[0]
         i = 1
 
@@ -375,6 +420,10 @@ def parse_args(argv: list[str]) -> dict[str, Any]:
             continue
         if arg == "--status" and opts["subcommand"] == "login":
             opts["login_status"] = True
+            i += 1
+            continue
+        if arg == "--clear" and opts["subcommand"] == "use-project":
+            opts["clear"] = True
             i += 1
             continue
 
@@ -466,10 +515,16 @@ def main(argv: list[str]) -> int:
             "  --output-format <fmt>         text | json | stream-json\n"
             "  --input-format <fmt>          text | stream-json\n"
             "  --conversation, -r <id>       Resume Desktop conversation by ID\n"
+            "  --project <id|name|path>      Target Antigravity project / directory\n"
+            "  --cwd <path>                  Override working directory for this run\n"
+            "  --cwd-mode <daemon|project>   Prefer Multica workdir or project directory\n"
             "  --model <slug>                Model override (default uses Desktop model)\n"
             "  --print-timeout <dur>         Optional timeout (0s = unlimited)\n"
             "  --version                     Print compatible agy version\n"
-            "  models                        List available models",
+            "  models                        List available models\n"
+            "  projects                      List local Antigravity projects\n"
+            "  current-project               Show active default project mapping\n"
+            "  use-project <id|name|path>    Switch default project (--clear, --cwd-mode, --workspace)",
             flush=True,
         )
         return 0
@@ -482,6 +537,75 @@ def main(argv: list[str]) -> int:
             label = str(m.get("label") or mid)
             suffix = " (default)" if m.get("default") else ""
             print(f"  {mid}    {label}{suffix}", flush=True)
+        return 0
+
+    if opts["subcommand"] in ("projects", "current-project", "use-project"):
+        rt = load_runtime()
+        health = check_health(rt) if rt else None
+        if not rt or not health or not health.get("ok"):
+            print(
+                "Error: multica-bridge Sidecar 未运行，无法查询或切换项目目录。",
+                file=sys.stderr,
+                flush=True,
+            )
+            return 1
+
+        if opts["subcommand"] == "projects":
+            status, data = _sidecar_json_request(rt, "GET", "/v1/projects", timeout=5.0)
+            if status != 200:
+                print(f"Error: HTTP {status}: {data}", file=sys.stderr, flush=True)
+                return 1
+            active_id = str(data.get("active_project_id") or "")
+            print("Available Antigravity projects:", flush=True)
+            for p in data.get("projects") or []:
+                mark = "*" if p.get("id") == active_id else " "
+                folders = ", ".join(p.get("folders") or []) or "(no folder)"
+                tag = " [sidecar]" if p.get("is_sidecar") else ""
+                print(f"  {mark} {p.get('name')}  ({p.get('id')}){tag}", flush=True)
+                print(f"      {folders}", flush=True)
+            print(f"cwd_mode: {data.get('cwd_mode') or 'daemon'}", flush=True)
+            mappings = data.get("workspace_mappings") or {}
+            if mappings:
+                print("workspace_mappings:", flush=True)
+                for ws, mv in mappings.items():
+                    print(f"  {ws} -> {json.dumps(mv, ensure_ascii=False)}", flush=True)
+            return 0
+
+        if opts["subcommand"] == "current-project":
+            status, data = _sidecar_json_request(rt, "GET", "/v1/project", timeout=5.0)
+            if status != 200:
+                print(f"Error: HTTP {status}: {data}", file=sys.stderr, flush=True)
+                return 1
+            print(json.dumps(data, ensure_ascii=False, indent=2), flush=True)
+            return 0
+
+        # use-project
+        target = str(opts["project"] or (" ".join(opts["positionals"])).strip()).strip()
+        payload: dict[str, Any] = {}
+        if opts["clear"]:
+            payload["clear"] = True
+        elif target:
+            payload["project"] = target
+        if opts["cwd"]:
+            payload["cwd"] = str(opts["cwd"])
+        if opts["cwd_mode"]:
+            payload["cwd_mode"] = str(opts["cwd_mode"])
+        if opts["workspace_id"]:
+            payload["workspace_id"] = str(opts["workspace_id"])
+        if not payload:
+            print(
+                "Usage: agy-desktop-shim use-project <id|name|path> [--cwd-mode daemon|project] [--workspace <ws_id>] | --clear",
+                file=sys.stderr,
+                flush=True,
+            )
+            return 1
+        status, data = _sidecar_json_request(rt, "POST", "/v1/project", body=payload, timeout=5.0)
+        if status != 200:
+            print(f"Error: HTTP {status}: {data.get('error') or data}", file=sys.stderr, flush=True)
+            return 1
+        if data.get("warning"):
+            print(f"Warning: {data['warning']}", file=sys.stderr, flush=True)
+        print(json.dumps(data, ensure_ascii=False, indent=2), flush=True)
         return 0
 
     if opts["subcommand"] == "login":
@@ -513,8 +637,10 @@ def main(argv: list[str]) -> int:
         log_shim(f"ERROR: {msg}")
         return emit_error(output_format, msg, opts["conversation_id"])
 
-    cwd = os.getcwd()
+    cwd = str(opts["cwd"] or os.getcwd())
     conv_id = str(opts["conversation_id"] or "")
+    project = str(opts["project"] or os.environ.get("MULTICA_BRIDGE_PROJECT", "") or "")
+    cwd_mode = str(opts["cwd_mode"] or os.environ.get("MULTICA_BRIDGE_CWD_MODE", "") or "")
     model = str(opts["model"] or "")
     timeout_s = float(opts["print_timeout"] or 0.0)
 
@@ -544,6 +670,8 @@ def main(argv: list[str]) -> int:
                 timeout_s=timeout_s,
                 output_format=output_format,
                 suppress_init=not first_turn,
+                project=project,
+                cwd_mode=cwd_mode,
             )
             first_turn = False
             last_rc = rc
@@ -570,6 +698,8 @@ def main(argv: list[str]) -> int:
         model=model,
         timeout_s=timeout_s,
         output_format=output_format,
+        project=project,
+        cwd_mode=cwd_mode,
     )
     log_shim(f"done rc={rc} conv={resolved_conv}")
     return rc

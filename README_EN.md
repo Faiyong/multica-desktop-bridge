@@ -28,6 +28,7 @@ Built with a **3-layer decoupled architecture** (Native Launcher → Protocol Sh
 - **No Windows `.cmd` Escaping Bugs**: Native `.exe` launcher safely forwards multiline prompts, quotes, `&`, `|`, and `>` while forcing `PYTHONUTF8=1`.
 - **Safe Task Credential Passthrough**: Daemon-injected `MULTICA_*` environment variables (including task-scoped `mat_*` tokens) are written to `<workdir>\.multica\task_env.ps1` for PowerShell dot-sourcing—**never embedded in prompts or transcripts**—and deleted in `finally`.
 - **Portable**: No hardcoded usernames or Python paths. Automatically discovers Python via `MULTICA_BRIDGE_PYTHON` → `sidecar.json` → `PATH` (skipping `Microsoft\WindowsApps` stubs).
+- **Project Directory Switching**: Discover local Antigravity projects (`projects`), persist default or per-workspace project bindings (`use-project`, stored in `data/bridge_config.json`), and route new conversations directly into the chosen project via `ConversationService/CreateConversation(projectId=...)` (with `--project` / `--cwd` / `--cwd-mode` overrides).
 
 ---
 
@@ -96,6 +97,28 @@ Optional flags: `-PythonPath <path>`, `-TargetDir <path>`, `-SkipBuild`, `-SkipC
    ```
 
 > **Note**: Moving an issue to *In Progress* alone does not trigger execution in Multica—make sure the agent is set as the issue's **Assignee**.
+
+---
+
+## Switching Project Directories
+
+```powershell
+# List local Antigravity Desktop projects
+agy-desktop-shim.exe projects
+
+# Switch default project by name, ID, or directory path
+agy-desktop-shim.exe use-project my-service
+agy-desktop-shim.exe use-project "D:\Code\my-service" --cwd-mode project
+
+# Bind a specific Multica workspace to a different Antigravity project
+agy-desktop-shim.exe use-project my-frontend --workspace <MULTICA_WORKSPACE_ID>
+
+# Inspect or clear current binding
+agy-desktop-shim.exe current-project
+agy-desktop-shim.exe use-project --clear
+```
+
+Resolution priority: explicit `--project` → `cwd` matching a registered project folder → `workspace_mappings[MULTICA_WORKSPACE_ID]` → `default_project_id` / `default_cwd` → `ANTIGRAVITY_PROJECT_ID`.
 
 ---
 

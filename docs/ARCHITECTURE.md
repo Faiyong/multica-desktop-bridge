@@ -84,6 +84,20 @@ Returns available model entries:
 }
 ```
 
+### `GET /v1/projects`
+Discovers local Antigravity Desktop projects from `~/.gemini/config/projects/*.json` (decoding `file:///` URIs, including Windows percent-encoded drive letters and `gitFolder.folderUri`), along with active defaults and `workspace_mappings`.
+
+### `GET /v1/project` & `POST /v1/project`
+Reads or persists the active project configuration in `data/bridge_config.json`:
+```json
+{
+  "project": "my-service",
+  "cwd_mode": "project",
+  "workspace_id": ""
+}
+```
+Pass `{"clear": true}` (optionally scoped by `"workspace_id"`) to revert to the Sidecar fallback project.
+
 ### `GET /v1/logs`
 Returns up to the last 200 log lines from memory.
 
@@ -94,6 +108,8 @@ Request body:
   "prompt": "...",
   "conversation_id": "",
   "cwd": "C:\\path\\to\\workdir",
+  "project": "",
+  "cwd_mode": "daemon",
   "model": "",
   "timeout_seconds": 0,
   "title": "",
@@ -131,6 +147,10 @@ Response: `Content-Type: application/x-ndjson; charset=utf-8` streaming events:
 5. **Subagent wakeup grace window**:
    - Polls both the parent conversation `runState` and child conversations (`parentConversationId`).
    - When child subagents finish, waits up to `CHILD_WAKEUP_GRACE_S` (`6.0s`) for the parent agent's wakeup reply before declaring the turn complete.
+
+- `ANTIGRAVITY_CONFIG_DIR` (optional override for `~/.gemini/config` when discovering projects)
+- `MULTICA_BRIDGE_PROJECT` / `MULTICA_BRIDGE_CWD_MODE` (optional per-process overrides for `agy-desktop-shim`)
+- **Creation path**: When a target `projectId` is resolved, `server.py` prefers `ConversationService/CreateConversation` (which accepts `projectId` directly and returns the exact conversation ID), falling back gracefully to `agentapi new-conversation` if needed.
 
 ## Security & Credential Isolation
 

@@ -56,12 +56,32 @@ class HealthStatus:
 
 
 @dataclass(frozen=True)
+class ProjectInfo:
+    """Local desktop project/workspace entry advertised by GET /v1/projects."""
+
+    id: str
+    name: str
+    folders: list[str] = field(default_factory=list)
+    is_sidecar: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "folders": list(self.folders),
+            "is_sidecar": self.is_sidecar,
+        }
+
+
+@dataclass(frozen=True)
 class RunRequest:
     """Normalized execution request accepted by POST /v1/run."""
 
     prompt: str
     conversation_id: str = ""
     cwd: str = ""
+    project_id: str = ""
+    cwd_mode: str = "daemon"
     model: str = ""
     title: str = ""
     timeout_seconds: float = 0.0
@@ -75,10 +95,13 @@ class RunRequest:
             if isinstance(raw_ctx, dict)
             else {}
         )
+        mode = str(body.get("cwd_mode") or "daemon").strip().lower()
         return cls(
             prompt=str(body.get("prompt") or ""),
             conversation_id=str(body.get("conversation_id") or "").strip(),
             cwd=str(body.get("cwd") or "").strip(),
+            project_id=str(body.get("project") or body.get("project_id") or "").strip(),
+            cwd_mode=mode if mode in ("daemon", "project") else "daemon",
             model=str(body.get("model") or "").strip(),
             title=str(body.get("title") or "").strip(),
             timeout_seconds=float(body.get("timeout_seconds") or 0.0),
