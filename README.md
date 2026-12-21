@@ -20,6 +20,21 @@
 
 ---
 
+## 使用效果预览
+
+> 以下截图均来自真实运行环境，敏感信息（Issue 单号、本地项目路径、端口、会话 UUID、无关项目）已打码或裁剪。
+
+### 1. Antigravity 桌面端侧边栏（自动创建与续聊）
+![Antigravity Desktop Sidebar](docs/images/01-desktop-sidebar.png)
+
+### 2. CLI 状态检查与项目目录切换（`v1.1.0`）
+![CLI Project Switching Demo](docs/images/02-cli-project-switching.png)
+
+### 3. Sidecar 运行与多轮续聊日志
+![Sidecar Lifecycle Log](docs/images/03-bridge-lifecycle-log.png)
+
+---
+
 ## 核心特性
 
 - **复用桌面端环境**：任务直接作为真实会话出现在桌面端侧边栏（Antigravity 自动命名 `[Multica] <ISSUE-KEY>` 并打上 `multica` 标签），支持多轮评论续聊。

@@ -20,6 +20,21 @@ Built with a **3-layer decoupled architecture** (Native Launcher → Protocol Sh
 
 ---
 
+## Screenshots
+
+> Captured from a real environment with sensitive information redacted (issue keys, local paths, ports, session UUIDs, and unrelated projects removed).
+
+### 1. Antigravity Desktop Sidebar (auto-created & resumed tasks)
+![Antigravity Desktop Sidebar](docs/images/01-desktop-sidebar.png)
+
+### 2. CLI Health Check & Project Switching (`v1.1.0`)
+![CLI Project Switching Demo](docs/images/02-cli-project-switching.png)
+
+### 3. Sidecar Multi-Turn Lifecycle Log
+![Sidecar Lifecycle Log](docs/images/03-bridge-lifecycle-log.png)
+
+---
+
 ## Key Features
 
 - **Native Desktop Session Reuse**: Tasks appear directly in the desktop sidebar (Antigravity auto-titles `[Multica] <ISSUE-KEY>` and tags `multica`), supporting multi-turn resume across comments.
