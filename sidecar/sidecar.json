@@ -1,0 +1,7 @@
+{
+  "display_name": "Multica Desktop Bridge",
+  "description": "将 Multica 守护进程桥接到本地 Antigravity 桌面端（复用桌面端登录态、会话界面、模型、Skills 与权限）",
+  "command": "python",
+  "args": ["-u", "server.py"],
+  "restart_policy": "always"
+}

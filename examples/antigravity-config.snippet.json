@@ -1,0 +1,8 @@
+{
+  "sidecars": {
+    "multica-bridge": {
+      "enabled": true,
+      "schemaVersion": 1
+    }
+  }
+}

@@ -1,0 +1,29 @@
+# Build artifacts (compile via scripts/build.ps1 or attach to GitHub Releases)
+*.exe
+dist/
+build/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Runtime state, logs & secrets (NEVER commit these)
+runtime.json
+task_env.ps1
+*.log
+events/
+data/
+logs/
+*.bak*
+.env
+.env.*
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

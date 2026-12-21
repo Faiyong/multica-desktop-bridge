@@ -1,0 +1,5 @@
+{
+  "profile_command_overrides": {
+    "<YOUR_RUNTIME_PROFILE_ID>": "C:\\Users\\<YOUR_USER>\\.gemini\\config\\sidecars\\multica-bridge\\agy-desktop-shim.exe"
+  }
+}
