@@ -13,7 +13,7 @@ Built with a **3-layer decoupled architecture** (Native Launcher → Protocol Sh
 | Desktop App | Status | Multica `protocol_family` | Notes |
 |---|---|---|---|
 | **Antigravity Desktop** | ✅ Verified (`v1.0.0`) | `antigravity` | Built-in Sidecar (`sidecar/server.py`) + `agy-desktop-shim` |
-| **Codex Desktop (macOS)** | Experimental | `codex` | [Native queue adapter and validation scope](adapters/codex_desktop/README.md) |
+| **Codex Desktop (macOS)** | Experimental | `codex` | [Native queue adapter and validation scope](adapters/codex_desktop/README.md)  · [Optional DM and Vanish](adapters/codex_desktop/README.md#optional-communication-preview) |
 | **Claude Desktop** | 📋 Adapter blueprint / PRs welcome | `claude` | See [docs/DESKTOP_ADAPTERS.md](docs/DESKTOP_ADAPTERS.md#claude-desktop-adapter-blueprint) |
 
 > Only verified implementations ship in this repository—no mocked Codex/Claude desktop adapters. See [docs/DESKTOP_ADAPTERS.md](docs/DESKTOP_ADAPTERS.md) for full adapter blueprints and PR requirements.

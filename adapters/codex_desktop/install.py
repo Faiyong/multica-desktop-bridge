@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import sqlite3
 import sys
 import uuid
 
@@ -18,6 +19,7 @@ parser.add_argument("--codex", type=Path, required=True, help="Original CLI for 
 parser.add_argument("--app", type=Path, default=Path("/Applications/ChatGPT.app"))
 parser.add_argument("--binary", type=Path, help="Bundled app-server executable")
 parser.add_argument("--issue-cli", type=Path, help="Enable issue proxy with this Multica executable")
+parser.add_argument("--communications", type=Path, help="Opt-in communication policy JSON")
 args = parser.parse_args()
 app = args.app.resolve()
 binary = args.binary or app / "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
@@ -35,6 +37,18 @@ if args.codex.resolve() == launcher.resolve():
 config = dict(root=str(args.root.resolve()), workspace=str(args.workspace),
               agent=str(args.agent), app=str(app), binary=str(binary.resolve()),
               issue_cli=str(args.issue_cli.resolve()) if args.issue_cli else None)
+if args.communications:
+    policy = json.loads(args.communications.read_text())
+    if not isinstance(policy, dict) or set(policy) - {"dialog", "vanish"}:
+        parser.error("Expected dialog and/or vanish configuration")
+    if "vanish" in policy and not args.issue_cli:
+        parser.error("Vanish requires the pinned Multica --issue-cli")
+    config.update(policy)
+db = sqlite3.connect(state/"threads.sqlite")
+db.execute("CREATE TABLE IF NOT EXISTS bindings(thread TEXT PRIMARY KEY, scope TEXT NOT NULL)")
+db.close()
+for helper in ("dialog.py", "vanish.py"):
+    shutil.copyfile(Path(__file__).with_name(helper), state/helper)
 (state/"config.json").write_text(json.dumps(config))
 adapter = state/"adapter.py"
 shutil.copyfile(Path(__file__).with_name("adapter.py"), adapter)

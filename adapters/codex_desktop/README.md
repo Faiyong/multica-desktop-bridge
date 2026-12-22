@@ -73,3 +73,71 @@ The pinned CLI must enforce daemon task authentication. When no explicit
 task token exists, the adapter also requires matching daemon task metadata.
 Metadata is only a routing check. CLI calls use a fresh HOME and XDG config
 directory to keep personal default logins out of the fallback path.
+
+## Optional communication preview
+
+Communication features are off by default. Use a private JSON file outside
+the checkout. Pass its path with `--communications` when running the installer.
+Omit either section to leave that feature off. Reinstall without this flag to
+disable both for future turns. Do not add credentials to the policy.
+
+```json
+{
+  "dialog": {
+    "server": "https://multica.example.org",
+    "session": "REPLACE_WITH_EXISTING_DM_UUID",
+    "owner": "REPLACE_WITH_CREATOR_UUID"
+  },
+  "vanish": {
+    "enabled": true,
+    "queries": false,
+    "recipients": ["person@example.org"],
+    "groups": [],
+    "attachments": "/absolute/path/to/dedicated-export-directory"
+  }
+}
+```
+
+### Ordinary desktop user to an existing agent DM
+
+This client checks the configured HTTPS origin against the signed-in user's
+local Multica configuration. It verifies the active DM, workspace, agent,
+creator and invocation permission before a network submission. Redirects
+are disabled. Run from an ordinary terminal or an unbound desktop thread.
+Managed environments and known bound thread IDs are rejected. These are
+guardrails for a trusted local account, not process isolation.
+
+```sh
+client="$HOME/.local/share/multica-codex/dialog.py"
+python3 -I "$client" dm-check
+printf '%s' 'Example question' | python3 -I "$client" dm-send
+# Only after reviewing the preview and authorizing delivery:
+printf '%s' 'Example question' | python3 -I "$client" dm-send --submit
+python3 -I "$client" dm-result "$TASK_UUID"
+```
+
+Preview is local. Submission can trigger real work in the configured DM.
+It does not create an issue. Identical text to that session is deduplicated
+in dialog.sqlite across runs. An ambiguous result blocks repeat submission.
+Result lookup searches the latest 100 messages.
+
+### Task-scoped Vanish
+
+This requires --issue-cli, a task-scoped token and a compatible
+vanishagentbot CLI. Sends also require the daemon task ID. The task bridge
+adds a temporary command prefix to the desktop turn. Supported suffixes:
+
+- `vanish info`, `vanish groups`, `vanish members --group-id ID` if queries
+  are enabled. Listing groups can expose all groups visible to this binding.
+- `vanish send TEXT --receiver-email ADDRESS` or `vanish send-file NAME --group-id ID`.
+  Either operation accepts one allowlisted email or group. A send is a real
+  side effect. Use only trusted agents and explicitly authorized destinations.
+  Text and destinations can appear in local command history.
+- Files must be single names inside a dedicated export directory. The bridge
+  rejects hidden files, symlinks, hard links and files over 20 MiB, and sends
+  a temporary snapshot. Only put approved non-sensitive exports there.
+
+The local reservation includes task, operation, destination and content digest.
+Timeouts remain unconfirmed. Inspect receipts before taking further action.
+Another task can send the same content again. Delivery tests use mocked APIs
+and CLI responses. Live validation of these optional features remains pending.

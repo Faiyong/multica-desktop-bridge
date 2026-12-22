@@ -68,6 +68,17 @@ class ProxyTest(unittest.TestCase):
         run.assert_not_called()
 
 
+    @patch.object(a, "vanish_call", return_value=b"receipt")
+    def test_vanish_routing(self, call):
+        self.assertFalse(self.send(["vanish", "info"]))
+        call.assert_not_called()
+        self.proxy.issue = None
+        with patch.dict(a.VANISH, enabled=True):
+            self.assertFalse(self.send(["get"]))
+            self.assertEqual(self.send(["vanish", "info"]), b"OK receipt")
+            call.assert_called_once_with(["info"])
+
+
 class DesktopTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
