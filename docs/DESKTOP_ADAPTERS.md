@@ -61,6 +61,11 @@ Any new desktop adapter should reuse:
 
 ## Codex Desktop Adapter Blueprint
 
+An [experimental macOS implementation](../adapters/codex_desktop/README.md)
+uses the Codex stdio protocol directly. It exercises the native desktop queue
+without a listening HTTP server. The shared HTTP backend below remains a
+separate design target. Issue resume validation is pending.
+
 > Note: Multica already supports the **Codex CLI** (`codex app-server`) natively. A **Codex Desktop** adapter is specifically for routing Multica tasks into the **Codex Desktop GUI** so tasks reuse the desktop app's login state, visible thread history, permissions, and workspace settings.
 
 ### What to implement

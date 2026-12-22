@@ -13,7 +13,7 @@
 | 目标桌面端 | 当前状态 | Multica `protocol_family` | 说明 |
 |---|---|---|---|
 | **Antigravity 桌面端** | ✅ 已实测可用（`v1.0.0`） | `antigravity` | 内置 Sidecar（`sidecar/server.py`）+ `agy-desktop-shim` |
-| **Codex 桌面端** | 📋 契约与扩展蓝图（欢迎 PR） | `codex` | 复用本仓启动器与 NDJSON 契约，见 [桌面端适配指南](docs/DESKTOP_ADAPTERS.md#codex-desktop-adapter-blueprint) |
+| **Codex 桌面端 (macOS)** | 实验性 | `codex` | [原生队列适配器与验证范围](adapters/codex_desktop/README.md) |
 | **Claude 桌面端** | 📋 契约与扩展蓝图（欢迎 PR） | `claude` | 复用本仓启动器与 NDJSON 契约，见 [桌面端适配指南](docs/DESKTOP_ADAPTERS.md#claude-desktop-adapter-blueprint) |
 
 > 本仓库坚持只发布经过端到端验证的实现，因此不会包含未经验证的 Codex/Claude 桌面端假实现；具体接口规范、安全隔离与 PR 验收清单见 [docs/DESKTOP_ADAPTERS.md](docs/DESKTOP_ADAPTERS.md)。
@@ -57,7 +57,7 @@ flowchart LR
     D -->|"原生 *.exe 启动器"| S["Protocol Shim"]
     S -->|"HTTP + Bearer Token (127.0.0.1)"| B["Desktop Backend (/v1/run NDJSON)"]
     B --> A["Antigravity Desktop (✅ v1.0.0)"]
-    B -.-> C["Codex Desktop (📋 Blueprint)"]
+    B -.-> C["Codex Desktop (macOS preview)"]
     B -.-> L["Claude Desktop (📋 Blueprint)"]
     A -->|"transcript_full.jsonl"| B
     B -->|"NDJSON 流式事件"| S
