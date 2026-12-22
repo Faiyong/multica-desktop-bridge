@@ -57,9 +57,19 @@ endpoints and importing old unbound CLI sessions are outside this preview.
 ## Validation
 
 Run `python3 -m unittest discover -s tests -v` on macOS or Linux.
-The original local prototype executed two chat turns in one visible desktop
-thread and excluded a desktop-only follow-up from relay. The configurable
-installer and issue proxy need live end-to-end validation before release.
-Use a disposable issue, verify visible execution and follow-up comment
-resume, then verify that the temporary handle stops working. Redact all IDs,
-paths, handles and credentials before sharing evidence.
+The [sanitized live run](VALIDATION.md) records desktop dispatch, two
+follow-ups, issue writes and socket expiry.
+
+## Compatibility notes
+
+The launcher accepts a single explicit stdio listener after app-server,
+including the equals form and intervening flags. Other transports use the
+original CLI. The adapter waits up to ten seconds for a new rollout before
+submission. Resume is scoped to workspace, agent, resolved root and issue
+or chat. In the absence of a chat ID the managed directory must remain
+stable. Start a fresh thread for unscoped bindings from older previews.
+
+The pinned CLI must enforce daemon task authentication. When no explicit
+task token exists, the adapter also requires matching daemon task metadata.
+Metadata is only a routing check. CLI calls use a fresh HOME and XDG config
+directory to keep personal default logins out of the fallback path.

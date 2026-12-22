@@ -1,10 +1,17 @@
+import io
 import json
 import os
+import socket
 import tempfile
 import unittest
 import uuid
 from pathlib import Path
 from unittest.mock import patch
+
+# Skip before importing the macOS adapter, which depends on pwd.
+if os.name != "posix" or not hasattr(socket, "AF_UNIX"):
+    raise unittest.SkipTest("Codex desktop tests need POSIX and Unix sockets")
+
 from adapters.codex_desktop import adapter as a
 
 
@@ -60,6 +67,17 @@ class ProxyTest(unittest.TestCase):
         self.assertFalse(self.send(["get"]))
         run.assert_not_called()
 
+
+class DesktopTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        settings = patch.multiple(a, STATE=root, ROOT=root, AGENT="agent", WORKSPACE="workspace")
+        settings.start()
+        self.addCleanup(settings.stop)
+        self.issue = str(uuid.uuid4())
+
     def test_routing(self):
         root = a.STATE
         cwd = root/"task"/"workdir"
@@ -73,3 +91,77 @@ class ProxyTest(unittest.TestCase):
                 self.assertTrue(a.target(cwd, {}))
                 self.assertFalse(a.target(cwd, {"MULTICA_AGENT_ID":"other"}))
                 self.assertFalse(a.target(cwd, {"MULTICA_WORKSPACE_ID":"other"}))
+
+    def test_managed_context(self):
+        cwd = a.STATE/"task"/"workdir"
+        ctx = cwd/".multica"/"daemon_task_context.json"
+        ctx.parent.mkdir(parents=True)
+        marker = cwd.parent/".managed_env.json"
+        marker.write_text(json.dumps(dict(issue_id=self.issue, agent_id="agent",
+            workspace_id="workspace", managed_by="multica-daemon-managed-env")))
+        ctx.write_text(json.dumps(dict(issue_id=self.issue, agent_id="agent",
+            managed_by="multica-daemon-task")))
+        with patch.object(a.Path, "cwd", return_value=cwd), patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(a.task_context(self.issue))
+            self.assertFalse(a.task_context("other"))
+            with patch.dict(os.environ, MULTICA_ISSUE_ID="other"):
+                self.assertFalse(a.task_context(self.issue))
+            with patch.dict(os.environ, MULTICA_TOKEN="personal"):
+                self.assertFalse(a.task_context(self.issue))
+            ctx.rename(ctx.with_suffix(".old"))
+            ctx.symlink_to(ctx.with_suffix(".old"))
+            self.assertFalse(a.task_context(self.issue))
+
+    def test_stdio_server(self):
+        for args in (["--listen", "stdio://"], ["--flag", "--listen=stdio://"]):
+            self.assertTrue(a.is_stdio_server(["app-server", *args]))
+        for args in ([], ["exec", "--listen", "stdio://"], ["app-server", "--listen"],
+                     ["app-server", "--", "--listen", "stdio://"],
+                     ["app-server", "--listen=ws://localhost"],
+                     ["app-server", "--listen=stdio://", "--listen", "stdio://"]):
+            self.assertFalse(a.is_stdio_server(args), args)
+
+    def test_binding_scope(self):
+        cwd = a.ROOT / "task" / "workdir"
+        other = a.ROOT / "other" / "workdir"
+        with patch.dict(os.environ, {"MULTICA_TASK_ID": "first"}, clear=True):
+            scope = a.binding_scope({}, cwd)
+            os.environ["MULTICA_TASK_ID"] = "second"
+            self.assertEqual(scope, a.binding_scope({}, cwd))
+            self.assertNotEqual(scope, a.binding_scope({}, other))
+            identity = {"chat_session_id": "chat"}
+            chat = a.binding_scope(identity, cwd)
+            self.assertEqual(chat, a.binding_scope(identity, other))
+            self.assertNotEqual(chat, a.binding_scope({"issue_id": "chat"}, cwd))
+            with patch.object(a, "WORKSPACE", "other"):
+                self.assertNotEqual(chat, a.binding_scope(identity, cwd))
+
+    def test_delayed_rollout(self):
+        path = a.ROOT / "rollout.jsonl"
+        with patch.object(a.time, "sleep", side_effect=lambda _: path.write_bytes(b"ready")):
+            with a.open_rollout(path, timeout=1) as stream:
+                self.assertEqual(stream.read(), b"ready")
+        path.unlink()
+        with self.assertRaises(TimeoutError):
+            a.open_rollout(path, timeout=0)
+
+    @patch.object(a, "event")
+    @patch.object(a, "answer")
+    def test_relay_ignores_local_turn(self, answer, event):
+        bridge = object.__new__(a.Bridge)
+        bridge.tid = "thread"
+        turn = {"id": "queued"}
+        stream = io.BytesIO()
+        for tid, kind, item in [
+            ("remote", "item_completed", {"type": "UserMessage", "client_id": "queued"}),
+            ("local", "item_completed", {"type": "AgentMessage", "id": "private"}),
+            ("local", "task_complete", {}),
+            ("remote", "item_completed", {"type": "AgentMessage", "id": "public"}),
+            ("remote", "task_complete", {}),
+        ]:
+            payload = dict(turn_id=tid, type=kind, item=item)
+            stream.write(json.dumps(dict(type="event_msg", payload=payload)).encode() + b"\n")
+        stream.seek(0)
+        bridge.follow(stream, "submission", turn)
+        answer.assert_called_once_with("thread", "queued", {"type": "AgentMessage", "id": "public"})
+        self.assertEqual(turn["status"], "completed")

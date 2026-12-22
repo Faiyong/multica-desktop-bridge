@@ -4,7 +4,7 @@
 
 将 **Multica** 守护进程（`multica daemon`）桥接到本地 **AI 桌面端**，让 Multica 派发的任务直接在桌面端 GUI 会话中运行——**复用桌面端登录态、左侧边栏实时会话界面、模型目录、Skills、MCP/插件与权限配置**，无需单独登录或维护 headless CLI。
 
-本项目采用 **三层解耦架构**（原生启动器 → 协议适配 Shim → 桌面端后端契约），当前已完整实现并端到端实测 **Antigravity 桌面端**，并定义统一的 [`DesktopBackend`](adapters/base.py) 契约与扩展指南，便于继续适配 **Codex 桌面端** 和 **Claude 桌面端**。
+本项目采用 **三层解耦架构**（原生启动器 → 协议适配 Shim → 桌面端后端契约），当前已完整实现并端到端实测 **Antigravity 桌面端**，并定义统一的 [`DesktopBackend`](adapters/base.py) 契约与扩展指南，提供实验性的 macOS Codex 桌面适配器和 Claude 扩展蓝图。
 
 ---
 

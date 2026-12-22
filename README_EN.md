@@ -4,7 +4,7 @@ English | [简体中文](README.md)
 
 Bridge the **Multica** local daemon (`multica daemon`) to local **AI Desktop apps** — reusing your desktop login session, GUI sidebar conversation history, models, skills, MCP/plugins, and permissions without maintaining a separate headless CLI login.
 
-Built with a **3-layer decoupled architecture** (Native Launcher → Protocol Shim → Desktop Backend contract). **Antigravity Desktop** ships verified out of the box, alongside a clean [`DesktopBackend`](adapters/base.py) contract and extension blueprints for **Codex Desktop** and **Claude Desktop**.
+Built with a **3-layer decoupled architecture** (Native Launcher → Protocol Shim → Desktop Backend contract). **Antigravity Desktop** ships verified out of the box, alongside a clean [`DesktopBackend`](adapters/base.py) contract and an experimental macOS Codex Desktop adapter and a Claude Desktop blueprint.
 
 ---
 

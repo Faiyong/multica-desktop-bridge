@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import pwd
 import select
 import shlex
 import socket
@@ -11,9 +10,15 @@ import sqlite3
 import subprocess
 import sys
 import time
+import tempfile
 import uuid
 
-HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
+if sys.platform == "win32":
+    HOME = Path.home()  # Allow cross-platform test discovery.
+else:
+    import pwd
+    HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
+
 STATE = Path(__file__).resolve().parent
 ROOT = WORKSPACE = AGENT = APP = BINARY = ISSUE_CLI = None
 
@@ -26,11 +31,59 @@ def configure():
     APP, BINARY, ISSUE_CLI = cfg["app"], cfg["binary"], cfg["issue_cli"]
 
 
+def is_stdio_server(args):
+    """Allow unrelated app-server flags, but require one explicit stdio listener."""
+    if not args or args[0] != "app-server":
+        return False
+    listeners = []
+    for i, arg in enumerate(args[1:], 1):
+        if arg == "--":
+            break
+        if arg == "--listen":
+            listeners.append(args[i + 1] if i + 1 < len(args) else None)
+        elif arg.startswith("--listen="):
+            listeners.append(arg.partition("=")[2])
+    return listeners == ["stdio://"]
+
+
+def binding_scope(identity, cwd):
+    """A managed directory, unlike the daemon run ID, can survive a resume."""
+    issue = identity.get("issue_id") or os.getenv("MULTICA_ISSUE_ID")
+    chat = identity.get("chat_session_id") or os.getenv("MULTICA_CHAT_SESSION_ID")
+    kind = "issue" if issue else "chat" if chat else "directory"
+    scope = issue or chat or str(cwd.parent.resolve())
+    return json.dumps([WORKSPACE, AGENT, str(ROOT), kind, scope])
+
+
+def open_rollout(path, timeout=10):
+    """Wait for the desktop to flush a new rollout before submitting any work."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            if path.resolve() != path:
+                raise ValueError("Unexpected rollout symlink")
+            return path.open("rb")
+        except FileNotFoundError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Desktop rollout unavailable; no message submitted") from None
+            time.sleep(min(.1, remaining))
+
+
+def read_marker(path):
+    if path.resolve() != path or not path.is_file() or path.stat().st_size > 65536:
+        raise ValueError("Invalid managed metadata")
+    marker = json.loads(path.read_text())
+    if not isinstance(marker, dict):
+        raise ValueError("Malformed managed metadata")
+    return marker
+
+
 def target(cwd, env):
-    if not ROOT or not cwd.is_relative_to(ROOT) or cwd == ROOT:
+    if not ROOT or not cwd.resolve().is_relative_to(ROOT.resolve()) or cwd.resolve() == ROOT.resolve():
         return False
     try:
-        marker = json.loads((cwd.parent / ".managed_env.json").read_text())
+        marker = read_marker(cwd.resolve().parent / ".managed_env.json")
     except (OSError, ValueError):
         return False
     if not isinstance(marker, dict) or marker.get("managed_by") != "multica-daemon-managed-env":
@@ -165,8 +218,30 @@ def answer(tid, turn, item):
     event("item/completed", **params, item=msg)
 
 
+def task_context(issue):
+    """Accept explicit task auth or let the pinned CLI resolve its managed context."""
+    if os.getenv("MULTICA_ISSUE_ID") and os.environ["MULTICA_ISSUE_ID"] != issue:
+        return False
+    token = os.getenv("MULTICA_TOKEN")
+    if token:
+        return token.startswith("mat_")
+    cwd = Path.cwd()
+    if not issue or not target(cwd, os.environ):
+        return False
+    try:
+        ctx = read_marker(cwd / ".multica/daemon_task_context.json")
+        identity = read_marker(cwd.parent / ".managed_env.json")
+    except (ValueError, OSError):
+        return False
+    return (isinstance(ctx, dict) and ctx.get("managed_by") == "multica-daemon-task"
+            and ctx.get("agent_id") == AGENT and ctx.get("issue_id") == issue
+            and identity.get("issue_id") == issue
+            and ctx.get("workspace_id", WORKSPACE) == WORKSPACE
+            and ("task_id" not in ctx or ctx["task_id"] == os.getenv("MULTICA_TASK_ID")))
+
+
 def issue_call(issue, args, body):
-    if not os.getenv("MULTICA_TOKEN", "").startswith("mat_"):
+    if not task_context(issue):
         raise ValueError("Missing task credential")
     issue = str(uuid.UUID(issue))
     if args == ["get"]:
@@ -182,13 +257,18 @@ def issue_call(issue, args, body):
         cmd = ["status", issue, args[1], "--no-start"]
     else:
         raise ValueError("Unsupported issue operation")
-    result = subprocess.run([ISSUE_CLI, "issue", *cmd, "--output", "json"],
-                            input=body, capture_output=True, timeout=20)
+    # Metadata is not a credential. Let the managed CLI authorize the request
+    # without exposing the desktop user's default login as a fallback.
+    with tempfile.TemporaryDirectory(dir=STATE) as empty_home:
+        env = dict(os.environ, HOME=empty_home, XDG_CONFIG_HOME=empty_home)
+        result = subprocess.run([ISSUE_CLI, "issue", *cmd, "--output", "json"],
+                                input=body, capture_output=True, timeout=20, env=env)
     if result.returncode:
         raise RuntimeError("Multica CLI rejected request")
     if args[0] in ("comment", "status"):
         return b"OK"
-    return result.stdout.replace(os.environ["MULTICA_TOKEN"].encode(), b"[redacted]")[:64000]
+    token = os.getenv("MULTICA_TOKEN")
+    return (result.stdout.replace(token.encode(), b"[redacted]") if token else result.stdout)[:64000]
 
 
 def proxy_client(handle, args):
@@ -255,9 +335,9 @@ class Bridge:
     def __init__(self, cwd):
         self.profile = cwd.parent / "codex-home"
         marker = cwd.parent / ".managed_env.json"
-        identity = json.loads(marker.read_text()) if marker.is_file() else {}
+        identity = read_marker(marker)
         self.issue = identity.get("issue_id") or os.getenv("MULTICA_ISSUE_ID")
-        self.scope = identity.get("chat_session_id") or os.getenv("MULTICA_TASK_ID") or cwd.parent.name
+        self.scope = binding_scope(identity, cwd)
         self.db = sqlite3.connect(STATE / "threads.sqlite")
         self.db.execute("CREATE TABLE IF NOT EXISTS bindings(thread TEXT PRIMARY KEY, scope TEXT NOT NULL)")
         if APP + "/Contents/" not in subprocess.run(
@@ -271,19 +351,19 @@ class Bridge:
         tid = params.get("threadId")
         if method == "thread/resume":
             row = self.db.execute("SELECT scope FROM bindings WHERE thread=?", (tid,)).fetchone()
-            if row != (self.scope,) and not (self.issue and row == (self.issue,)):
+            if row != (self.scope,):
                 raise ValueError("Not a bound desktop thread")
             result = self.control.call("thread/read", threadId=tid, includeTurns=False)
         else:
             result = self.control.call("thread/start", cwd=str(ROOT))
             tid = result["thread"]["id"]
             with self.db:
-                self.db.execute("INSERT INTO bindings VALUES (?,?)", (tid, self.issue or self.scope))
+                self.db.execute("INSERT INTO bindings VALUES (?,?)", (tid, self.scope))
             self.control.call("thread/name/set", threadId=tid,
-                              name="[Multica] Codex · " + self.scope[-8:])
+                              name="[Multica] Codex · " + tid[-8:])
         thread = result["thread"]
         self.path = Path(thread["path"]).resolve()
-        if (thread["cwd"] != str(ROOT) or not self.path.is_relative_to(HOME/".codex/sessions")
+        if (Path(thread["cwd"]).resolve() != ROOT.resolve() or not self.path.is_relative_to(HOME/".codex/sessions")
                 or not self.path.name.endswith(str(uuid.UUID(tid))+".jsonl")):
             raise ValueError("Desktop thread path mismatch")
         self.tid = tid
@@ -297,15 +377,15 @@ class Bridge:
         self.control.close()
         self.control = None
         activate(tid)
-        link_rollout(self.profile, tid)
-        with self.path.open("rb") as stream:
+        with open_rollout(self.path) as stream:
+            link_rollout(self.profile, tid)
             stream.seek(0, 2)
             client = str(uuid.uuid4())
             proxy = None
             inputs = list(params["input"])
             try:
                 if self.issue:
-                    if ISSUE_CLI and os.getenv("MULTICA_TOKEN", "").startswith("mat_"):
+                    if ISSUE_CLI and task_context(self.issue):
                         try:
                             proxy = IssueProxy(self.issue)
                         except OSError:
@@ -323,7 +403,14 @@ class Bridge:
                 turn = dict(id=client, items=[], status="inProgress", error=None)
                 emit(id=rid, result={"turn":turn})
                 event("turn/started", threadId=tid, turn=turn)
-                self.follow(stream, queued["id"], turn, proxy)
+                try:
+                    self.follow(stream, queued["id"], turn, proxy)
+                except (ValueError, RuntimeError, OSError, EOFError, KeyError, subprocess.SubprocessError):
+                    # The start request has already received a result. Do not reply twice.
+                    turn.update(status="failed", error={
+                        "message": "Desktop relay stopped. Check the desktop before retrying."
+                    })
+                    event("turn/completed", threadId=tid, turn=turn)
             finally:
                 if proxy:
                     proxy.close()
@@ -403,7 +490,10 @@ class Bridge:
                         continue
                     emit(id=rid,result=result)
                 except (ValueError, RuntimeError, OSError, EOFError, KeyError, subprocess.SubprocessError) as exc:
-                    emit(id=rid,error={"code":-32603,"message":method+" "+type(exc).__name__})
+                    message = method + " " + type(exc).__name__
+                    if isinstance(exc, TimeoutError) and str(exc).startswith("Desktop rollout"):
+                        message = "Desktop rollout unavailable. Check desktop sign-in. No message submitted."
+                    emit(id=rid, error={"code": -32603, "message": message})
                     if method=="turn/start":
                         return
         finally:
@@ -417,7 +507,7 @@ if __name__ == "__main__":
         sys.exit(0)
     configure()
     fallback, *args = sys.argv[1:]
-    if args[:3] != ["app-server", "--listen", "stdio://"] or not target(Path.cwd(), os.environ):
+    if not is_stdio_server(args) or not target(Path.cwd(), os.environ):
         os.execv(fallback, [fallback,*args])
     os.umask(0o077)
     STATE.mkdir(mode=0o700,parents=True,exist_ok=True)
