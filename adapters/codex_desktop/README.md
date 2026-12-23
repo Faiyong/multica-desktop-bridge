@@ -123,8 +123,12 @@ Result lookup searches the latest 100 messages.
 
 ### Task-scoped Vanish
 
-This requires --issue-cli, a task-scoped token and a compatible
-vanishagentbot CLI. Sends also require the daemon task ID. The task bridge
+This requires --issue-cli and a Multica build with the custom
+`vanishagentbot` command. Stock upstream CLI installations may lack it.
+Run `multica vanishagentbot send --help` and check for JSON receipts before
+enabling delivery. Authentication requires an explicit task token or the
+daemon-managed context matching the current issue or chat. The CLI runs
+with a temporary empty home and configuration directory. The task bridge
 adds a temporary command prefix to the desktop turn. Supported suffixes:
 
 - `vanish info`, `vanish groups`, `vanish members --group-id ID` if queries
@@ -137,7 +141,14 @@ adds a temporary command prefix to the desktop turn. Supported suffixes:
   rejects hidden files, symlinks, hard links and files over 20 MiB, and sends
   a temporary snapshot. Only put approved non-sensitive exports there.
 
+The socket caps UTF-8 JSON at 128 KiB. Text is limited to 16,000 characters.
+An export directory alias is resolved before opening the directory. Use a
+trusted directory and protect all parent directories from untrusted changes.
+
 The local reservation includes task, operation, destination and content digest.
+When the daemon supplies no task ID in managed mode, the issue or chat scope
+is used instead. Identical sends remain blocked across turns in that scope.
 Timeouts remain unconfirmed. Inspect receipts before taking further action.
-Another task can send the same content again. Delivery tests use mocked APIs
-and CLI responses. Live validation of these optional features remains pending.
+A distinct task ID can send the same content again. A valid JSON receipt must
+contain message_id or a nonempty message_ids array. Never assume delivery
+from a successful exit code alone. See [validation details](VALIDATION.md).

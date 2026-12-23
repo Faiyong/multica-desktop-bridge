@@ -1,3 +1,4 @@
+import threading
 import io
 import json
 import os
@@ -35,10 +36,15 @@ class ProxyTest(unittest.TestCase):
     def send(self, args, body="", nonce=None):
         with a.socket.socket(a.socket.AF_UNIX) as c:
             c.connect(str(self.proxy.path))
-            c.sendall(json.dumps([nonce or self.proxy.nonce, args, body]).encode())
+            c.settimeout(5)
+            worker = threading.Thread(target=self.proxy.serve, daemon=True)
+            worker.start()
+            c.sendall(json.dumps([nonce or self.proxy.nonce, args, body], ensure_ascii=False).encode())
             c.shutdown(a.socket.SHUT_WR)
-            self.proxy.serve()
-            return c.recv(65536)
+            result = c.makefile("rb").read()
+            worker.join(timeout=5)
+            self.assertFalse(worker.is_alive())
+            return result
 
     @patch.object(a.subprocess, "run")
     def test_requests(self, run):
@@ -61,22 +67,34 @@ class ProxyTest(unittest.TestCase):
     @patch.object(a.subprocess, "run")
     def test_denied(self, run):
         for args in [["get",str(uuid.uuid4())],["status","cancelled"],["delete"],["comment","--help"]]:
-            self.assertFalse(self.send(args,"x"))
-        self.assertFalse(self.send(["get"],nonce="bad"))
+            self.assertEqual(self.send(args,"x"), b"ERR invalid")
+        self.assertEqual(self.send(["get"],nonce="bad"), b"ERR invalid")
         os.environ.pop("MULTICA_TOKEN")
-        self.assertFalse(self.send(["get"]))
+        self.assertEqual(self.send(["get"]), b"ERR invalid")
         run.assert_not_called()
 
 
     @patch.object(a, "vanish_call", return_value=b"receipt")
     def test_vanish_routing(self, call):
-        self.assertFalse(self.send(["vanish", "info"]))
+        self.assertEqual(self.send(["vanish", "info"]), b"ERR invalid")
         call.assert_not_called()
         self.proxy.issue = None
         with patch.dict(a.VANISH, enabled=True):
-            self.assertFalse(self.send(["get"]))
+            self.assertEqual(self.send(["get"]), b"ERR invalid")
             self.assertEqual(self.send(["vanish", "info"]), b"OK receipt")
-            call.assert_called_once_with(["info"])
+            call.assert_called_once_with(["info"], None, None)
+
+
+    @patch.object(a, "vanish_call", return_value=b"sent")
+    def test_large_request(self, call):
+        with patch.dict(a.VANISH, enabled=True):
+            for char in ("\x01", "界", "😀"):
+                args = ["vanish", "send", char * 16000, "--group-id", "test"]
+                self.assertEqual(self.send(args), b"OK sent")
+            with patch.object(a, "FRAME_LIMIT", 32):
+                self.assertEqual(self.send(["vanish", "info"]), b"ERR size")
+            call.side_effect = RuntimeError("sensitive detail")
+            self.assertEqual(self.send(["vanish", "info"]), b"ERR unconfirmed")
 
 
 class DesktopTest(unittest.TestCase):
@@ -88,6 +106,22 @@ class DesktopTest(unittest.TestCase):
         settings.start()
         self.addCleanup(settings.stop)
         self.issue = str(uuid.uuid4())
+
+    def test_managed_chat(self):
+        cwd = a.STATE/"task"/"workdir"
+        ctx = cwd/".multica"/"daemon_task_context.json"
+        ctx.parent.mkdir(parents=True)
+        marker = cwd.parent/".managed_env.json"
+        marker.write_text(json.dumps(dict(chat_session_id="chat", agent_id="agent",
+            workspace_id="workspace", managed_by="multica-daemon-managed-env")))
+        ctx.write_text(json.dumps(dict(chat_session_id="chat", agent_id="agent",
+            managed_by="multica-daemon-task")))
+        with patch.object(a.Path, "cwd", return_value=cwd), patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(a.task_context(None, "chat"))
+            self.assertFalse(a.task_context(None, "other"))
+            self.assertFalse(a.task_context(None, None))
+            ctx.unlink()
+            self.assertFalse(a.task_context(None, "chat"))
 
     def test_routing(self):
         root = a.STATE

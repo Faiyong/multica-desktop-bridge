@@ -15,7 +15,7 @@ def _attachment(directory, name):
             or Path(name).suffix.lower() in {".env", ".key", ".pem", ".p12"}):
         raise ValueError("Use one filename in the configured export directory")
     # Pin both descriptors. Never pass a mutable source path to the CLI.
-    root = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    root = os.open(Path(directory).resolve(strict=True), os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
     finally:
@@ -32,8 +32,10 @@ def _attachment(directory, name):
 
 
 def _run(cli, args):
-    return subprocess.run([str(cli), "vanishagentbot", *args], capture_output=True,
-                          timeout=90, stdin=subprocess.DEVNULL)
+    with tempfile.TemporaryDirectory() as home:
+        env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home)
+        return subprocess.run([str(cli), "vanishagentbot", *args], capture_output=True,
+                              timeout=90, stdin=subprocess.DEVNULL, env=env)
 
 
 def _deliver(cli, args, receipt, token):
@@ -42,7 +44,7 @@ def _deliver(cli, args, receipt, token):
     try:
         fd = os.open(receipt, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
-        raise ValueError("Already attempted. Verify the original receipt.")
+        raise FileExistsError("Already attempted. Verify the original receipt.") from None
     with os.fdopen(fd, "wb") as out:
         out.write(b'{"status":"unconfirmed"}\n')
         out.flush()
@@ -50,25 +52,30 @@ def _deliver(cli, args, receipt, token):
         result = _run(cli, args)
         if result.returncode:
             raise RuntimeError("Vanish delivery unconfirmed")
-        reply = json.loads(result.stdout)
+        try:
+            reply = json.loads(result.stdout)
+        except ValueError:
+            raise RuntimeError("Unconfirmed receipt") from None
         if not isinstance(reply, dict):
-            raise ValueError("Missing receipt")
+            raise RuntimeError("Missing receipt")
         ids = reply.get("message_ids") or [reply.get("message_id")]
         if not isinstance(ids, list) or not ids or not all(
                 type(i) in (int, str) and re.fullmatch(r"[a-zA-Z0-9:_-]{1,128}", str(i))
-                and "mat_" not in str(i) and token not in str(i) for i in ids):
-            raise ValueError("Missing message ID")
+                and "mat_" not in str(i) and (not token or token not in str(i)) for i in ids):
+            raise RuntimeError("Missing message ID")
         confirmed = json.dumps({"status": "sent", "message_ids": ids}).encode()
         out.write(confirmed + b"\n")
         return confirmed
 
 
-def call(args, *, cli, state, policy):
+def call(args, *, cli, state, policy, managed_scope=None):
     """Return filtered CLI bytes or raise. Caller supplies trusted local policy."""
     token = os.getenv("MULTICA_TOKEN", "")
-    task = os.getenv("MULTICA_TASK_ID")
+    # Only the adapter supplies a scope after rechecking both daemon markers.
+    task = os.getenv("MULTICA_TASK_ID") or managed_scope
+    authorized = token.startswith("mat_") if token else bool(managed_scope)
     if (not isinstance(policy, dict) or policy.get("enabled") is not True
-            or not cli or not Path(cli).is_absolute() or not token.startswith("mat_")
+            or not cli or not Path(cli).is_absolute() or not authorized
             or not isinstance(args, list) or not args
             or not all(isinstance(v, str) and v and "\0" not in v for v in args)):
         raise ValueError("Missing task authorization or invalid command")
@@ -96,7 +103,7 @@ def call(args, *, cli, state, policy):
         result = _run(cli, args)
         if result.returncode:
             raise RuntimeError("Vanish query failed")
-        return result.stdout.replace(token.encode(), b"[redacted]")[:64000]
+        return (result.stdout.replace(token.encode(), b"[redacted]") if token else result.stdout)[:64000]
 
     data = (_attachment(policy.get("attachments"), args[1])
             if op == "send-file" else args[1].encode())

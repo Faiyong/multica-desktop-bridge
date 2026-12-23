@@ -32,6 +32,8 @@ class DialogTests(unittest.TestCase):
 
     def test_user_only(self):
         dialog.require_user()
+        with patch.dict(os.environ, CODEX_THREAD_ID=""):
+            dialog.require_user()
         with patch.dict(os.environ, MULTICA_TASK_ID="managed"), self.assertRaises(SystemExit):
             dialog.require_user()
         db = sqlite3.connect(self.root / "threads.sqlite")

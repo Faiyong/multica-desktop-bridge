@@ -23,7 +23,7 @@ def require_user():
     if any(k.startswith("MULTICA_") and v for k, v in os.environ.items()):
         sys.exit("Run outside the managed Multica environment.")
     thread = os.getenv("CODEX_THREAD_ID")
-    if thread is not None:
+    if thread:
         uri = (STATE / "threads.sqlite").as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as db:
             if db.execute("SELECT 1 FROM bindings WHERE thread=?", (str(UUID(thread)),)).fetchone():

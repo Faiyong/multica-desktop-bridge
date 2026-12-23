@@ -59,7 +59,7 @@ class VanishTests(unittest.TestCase):
     def test_send_once(self):
         args = ["send", "private text", "--receiver-email", "a@example.org"]
         self.assertEqual(json.loads(self.call(*args)), {"status":"sent", "message_ids":["123"]})
-        with self.assertRaises(ValueError):
+        with self.assertRaises(FileExistsError):
             self.call(*args)
         self.run.assert_called_once()
         self.assertNotIn("private text", next(self.root.glob("*.jsonl")).read_text())
@@ -69,7 +69,7 @@ class VanishTests(unittest.TestCase):
         args = ["send", "text", "--group-id", "group"]
         with self.assertRaises(subprocess.TimeoutExpired):
             self.call(*args)
-        with self.assertRaises(ValueError):
+        with self.assertRaises(FileExistsError):
             self.call(*args)
         self.run.assert_called_once()
 
@@ -85,3 +85,32 @@ class VanishTests(unittest.TestCase):
         copy = Path(self.run.call_args.args[0][3])
         self.assertFalse(copy.exists())
         self.assertTrue(data.exists())
+
+    def test_managed_send(self):
+        os.environ.pop("MULTICA_TOKEN")
+        os.environ.pop("MULTICA_TASK_ID")
+        args = ["send","test","--group-id","group"]
+        options = dict(cli="/multica", state=self.root, policy=self.policy, managed_scope="chat")
+        vanish.call(args, **options)
+        env = self.run.call_args.kwargs["env"]
+        self.assertEqual(env["HOME"], env["XDG_CONFIG_HOME"])
+        self.assertFalse(Path(env["HOME"]).exists())
+        with self.assertRaises(FileExistsError):
+            vanish.call(args, **options)
+        self.run.assert_called_once()
+
+    def test_export_alias(self):
+        (self.exports/"note.txt").write_text("sample")
+        alias = self.root/"alias"
+        alias.symlink_to(self.exports)
+        self.policy["attachments"] = str(alias)
+        self.call("send-file","note.txt","--group-id","group")
+
+    def test_malformed_receipt(self):
+        self.run.return_value.stdout = b"not JSON"
+        args = ["send","body","--group-id","group"]
+        with self.assertRaises(RuntimeError):
+            self.call(*args)
+        with self.assertRaises(FileExistsError):
+            self.call(*args)
+        self.run.assert_called_once()
