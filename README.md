@@ -4,7 +4,7 @@
 
 将 **Multica** 守护进程（`multica daemon`）桥接到本地 **AI 桌面端**，让 Multica 派发的任务直接在桌面端 GUI 会话中运行——**复用桌面端登录态、左侧边栏实时会话界面、模型目录、Skills、MCP/插件与权限配置**，无需单独登录或维护 headless CLI。
 
-本项目采用 **三层解耦架构**（原生启动器 → 协议适配 Shim → 桌面端后端契约），当前已完整实现并端到端实测 **Antigravity 桌面端**，并定义统一的 [`DesktopBackend`](adapters/base.py) 契约与扩展指南，便于继续适配 **Codex 桌面端** 和 **Claude 桌面端**。
+本项目采用 **三层解耦架构**（原生启动器 → 协议适配 Shim → 桌面端后端契约），当前已完整实现并端到端实测 **Antigravity 桌面端**，并定义统一的 [`DesktopBackend`](adapters/base.py) 契约与扩展指南，提供实验性的 macOS Codex 桌面适配器和 Claude 扩展蓝图。
 
 ---
 
@@ -13,7 +13,7 @@
 | 目标桌面端 | 当前状态 | Multica `protocol_family` | 说明 |
 |---|---|---|---|
 | **Antigravity 桌面端** | ✅ 已实测可用（`v1.0.0`） | `antigravity` | 内置 Sidecar（`sidecar/server.py`）+ `agy-desktop-shim` |
-| **Codex 桌面端** | 📋 契约与扩展蓝图（欢迎 PR） | `codex` | 复用本仓启动器与 NDJSON 契约，见 [桌面端适配指南](docs/DESKTOP_ADAPTERS.md#codex-desktop-adapter-blueprint) |
+| **Codex 桌面端 (macOS)** | 实验性 | `codex` | [原生队列适配器与验证范围](adapters/codex_desktop/README.md) |
 | **Claude 桌面端** | 📋 契约与扩展蓝图（欢迎 PR） | `claude` | 复用本仓启动器与 NDJSON 契约，见 [桌面端适配指南](docs/DESKTOP_ADAPTERS.md#claude-desktop-adapter-blueprint) |
 
 > 本仓库坚持只发布经过端到端验证的实现，因此不会包含未经验证的 Codex/Claude 桌面端假实现；具体接口规范、安全隔离与 PR 验收清单见 [docs/DESKTOP_ADAPTERS.md](docs/DESKTOP_ADAPTERS.md)。
@@ -57,7 +57,7 @@ flowchart LR
     D -->|"原生 *.exe 启动器"| S["Protocol Shim"]
     S -->|"HTTP + Bearer Token (127.0.0.1)"| B["Desktop Backend (/v1/run NDJSON)"]
     B --> A["Antigravity Desktop (✅ v1.0.0)"]
-    B -.-> C["Codex Desktop (📋 Blueprint)"]
+    B -.-> C["Codex Desktop (macOS preview)"]
     B -.-> L["Claude Desktop (📋 Blueprint)"]
     A -->|"transcript_full.jsonl"| B
     B -->|"NDJSON 流式事件"| S
