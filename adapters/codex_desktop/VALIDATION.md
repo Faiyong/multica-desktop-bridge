@@ -17,3 +17,23 @@ temporary handles and private task data are omitted.
 The local routing change was reverted after testing. Separate unit tests
 cover unauthorized operations, nonce rejection, delayed rollout creation,
 binding scope and filtering of unrelated desktop messages.
+
+## Optional communication validation on macOS
+
+An existing private agent DM invoked the configurable preview proxy for
+one authorized self-delivery. The tested CLI build provided vanishagentbot.
+The proxy used matching daemon-managed chat metadata without an explicit
+task token in its environment. The destination allowlist contained only
+the tester. The temporary route was removed after dispatch.
+
+| Check | Observed result |
+| --- | --- |
+| Text | One confirmed direct message. |
+| File | One confirmed plain-text attachment. The reported SHA-256 matched the preview. |
+| Receipt format | Both CLI responses parsed as JSON. Each normalized receipt had status sent and one message ID. The IDs were distinct and matched the DM reply. |
+| Duplicate guard | With the CLI transport mocked to forbid sending, both actual reservation files rejected a second exclusive create before the CLI ran. No second message or file was sent. |
+
+The live run used the existing local DM entry point and the preview task
+proxy. The standalone dialog.py submission path and group delivery were
+tested with mocks only. These observations do not guarantee the output
+format of other CLI builds. Missing IDs or invalid JSON remain unconfirmed.
